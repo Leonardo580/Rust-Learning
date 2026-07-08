@@ -3,10 +3,9 @@ use rand::distr::Alphanumeric;
 use rand::{ RngExt};
 use rayon::iter::ParallelIterator;
 use rayon::prelude::*;
-use std::error::Error;
 use std::io::{ Write};
-use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncWriteExt, BufWriter};
+#[derive(Debug)]
 pub enum Type {
     STRING(String),
     INTEGER(i32),
@@ -149,14 +148,14 @@ impl Synthesizer {
         file.write_all(&buffer).await.expect("error writing the file");
         file.flush().await.expect("error writing to disk");
 
-        
+
     }
     pub async fn synthesize_with_one_thread(&self) {
         let file = tokio::fs::File::create("output_st.csv")
             .await
             .expect("error creating file");
         let mut writer = BufWriter::new(file);
-        for j in 00..self.lines {
+        for _ in 00..self.lines {
             let row = self.get_one_row_bytes();
 
             // let row = format!("{}\n", row.join(";"));
