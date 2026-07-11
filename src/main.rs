@@ -1,14 +1,15 @@
+use crate::csvreader::{CSVReader, Reduce};
+use crate::sample_synthesizer::Type::INTEGER;
 use crate::sample_synthesizer::{Columns, Synthesizer, Type};
 use csv::StringRecord;
 use serde::Deserialize;
+use serde::de::Unexpected::Str;
 use std::error::Error;
 use std::io::{BufRead, Read};
 use std::ops::{Add, Div};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use serde::de::Unexpected::Str;
 use tokio::fs::File;
-use crate::sample_synthesizer::Type::INTEGER;
 
 mod csvreader;
 mod sample_synthesizer;
@@ -38,12 +39,22 @@ fn run() -> Result<u64, Box<dyn Error>> {
     }
     Ok(negative_numbers)
 }
+macro_rules! time_it {
+    ($context:expr, $block:block) => {{
+        let start = Instant::now();
+        let result = $block;
+        let duration = start.elapsed();
+        println!("{}, took {:?}", $context, duration);
+        result
+    }};
+}
 #[tokio::main]
 async fn main() {
     let start = Instant::now();
     let mut csv = csvreader::CSVReader::from("tmp.csv".into(), b';');
     let finished = Instant::now() - start;
     println!("{:?} in {:?}", csv.schema, finished);
+    //
     let start = Instant::now();
     let col0 = csv.map(|row|
         { let bytes = row.field(0).unwrap();
@@ -52,8 +63,26 @@ async fn main() {
         lexical::parse::<i32,_>(bytes).unwrap()
         });
     let finished = Instant::now() - start;
+    println!("map single thread in {:?}", finished);
 
-    println!("col1 {:?} in {:?}", col0,  finished);
+    let col0 = time_it!("map_multithreaded", {
+        csv.map_multithreaded(|row| {
+            let bytes = row.field(0).unwrap();
+            // let str_bytes = simdutf8::basic::from_utf8(bytes).unwrap();
+            // String::from(str_bytes)
+            lexical::parse::<i32,_>(bytes).unwrap()
+        })
+    });
+    let start = Instant::now();
+    let accum: String = "".into();
+    let res = col0.reduce(accum, |a, t| a + ", " + &t.to_string());
+    let finished = Instant::now() - start;
+    println!("{}, {:?}", "reduce single threaded", finished);
+
+    let start = Instant::now();
+    CSVReader::save("./t.csv", res).unwrap();
+    let finished = Instant::now() - start;
+    println!("saved {:?}", finished);
 }
 
 async fn multithreading(synthesizer: Arc<Synthesizer>) -> Duration {

@@ -1,3 +1,4 @@
+use rayon::iter::ParallelIterator;
 use crate::sample_synthesizer::{Columns, Type};
 use csv::Trim::Headers;
 use env::args_os;
@@ -5,15 +6,19 @@ use std::collections::VecDeque;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
+use std::fmt::Debug;
 use std::fs::{File, read};
 use std::io::{BufRead, Read, Write};
 use std::ops::Index;
 use std::str::Utf8Error;
+use std::sync::Mutex;
 use std::thread::{Thread, sleep};
 use std::time::Duration;
+use rayon::prelude::{IndexedParallelIterator, IntoParallelIterator, ParallelSlice, ParallelSliceMut};
 
 pub const INTEGER_SIZE: u8 = 6_u8;
 pub const FLOAT_SIZE: u8 = 6_u8;
+
 #[derive(Debug)]
 
 enum PlainType {
@@ -157,8 +162,17 @@ impl CSVReader {
             return None;
         }
 
-         Some(&self.buffer.as_slice()[current..current + self.row_size as usize])
+         Some(&self.buffer[current..current + self.row_size as usize])
 
+    }
+
+    fn get_row_from_buffer<'a>(&self, current_line: &usize, buffer: &'a [u8]) -> Option<&'a [u8]> {
+        let current = (current_line * self.row_size as usize) as usize;
+        if (current + self.row_size as usize > buffer.len()) {
+            return None;
+        }
+
+        Some(&buffer[current..current + self.row_size as usize])
     }
 
     pub fn map< F, T>(&mut self, c: F)-> Vec<T> where F: Fn(&Row)-> T {
@@ -170,5 +184,79 @@ impl CSVReader {
             self.current_line+=1;
         };
         result
+    }
+    pub fn map_multithreaded< F, T >(&mut self, c: F)-> Vec<T> where F: Fn(&Row)-> T+ Send + Sync, T: Send + Sync{
+        let thread_count = rayon::current_num_threads();
+        let mut result_chunk: Vec<Mutex<Vec<T>>> = Vec::new();
+        for _ in 0..thread_count {
+            result_chunk.push(Mutex::new(Vec::new()));
+        }
+        let mut buffer_start = 0usize;
+        let buffer_size = thread_count * self.row_size as usize * 100;
+        while buffer_start + buffer_size < self.buffer.len() {
+            let slice_of_buffer = &self.buffer[buffer_start..buffer_start+ buffer_size ];
+            buffer_start += buffer_size;
+            let chunk_size =( (slice_of_buffer.len() / self.row_size as usize) / thread_count)* self.row_size as usize;
+            slice_of_buffer.par_chunks(chunk_size)
+                .enumerate()
+                .for_each(| (index, chunk)| {
+                        let mut result_chunk_locked =  result_chunk[index].lock().unwrap();
+                        let mut current_line = 0usize;
+                        while let Some(line) = self.get_row_from_buffer(&current_line, chunk) {
+                            let row = Row::new(&self.schema, line);
+                            let row = c(&row);
+                           result_chunk_locked.push(row);
+                            current_line += 1;
+                        };
+                });
+        }
+        let mut current_line = 0usize;
+        let mut last_result_chunk = result_chunk[result_chunk.len() - 1].lock().unwrap();
+        let slice_of_buffer = &self.buffer[buffer_start..];
+        loop {
+            if let Some(line) = self.get_row_from_buffer(&current_line, slice_of_buffer) {
+                let row = Row::new(&self.schema, line);
+                let row = c(&row);
+                last_result_chunk.push(row);
+                current_line += 1;
+            } else {
+                break;
+            }
+        }
+
+       drop(last_result_chunk);
+        result_chunk.into_iter()
+            .map(|x| {x.into_inner().unwrap()})
+            .flatten()
+            .collect()
+
+    }
+
+    pub fn save<T>(path: &str, values: T) -> Result<(), Box<dyn Error>> where T: AsRef<[u8]> {
+        let mut file = File::create(path)?;
+        let bytes = values.as_ref(); 
+        match file.write_all(bytes) {
+            Ok(_) => {
+                Ok(())
+            }
+            Err(err) => {
+                Err(From::from(err)) 
+            }
+        }
+    }
+
+
+}
+pub trait Reduce<T> {
+    fn reduce<A, F>(self, init: A, f: F) -> A where F: Fn(A, T) -> A;
+}
+impl<T> Reduce<T> for Vec<T> where T: Debug{
+     fn reduce<A, F>(self, init: A, f: F) -> A where F: Fn(A, T) -> A{
+        let mut accum = init;
+        let mut iter= self.into_iter();
+        while let Some(line ) = iter.next() {
+            accum = f(accum, line);
+        }
+        accum
     }
 }
