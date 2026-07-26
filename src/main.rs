@@ -1,4 +1,4 @@
-use crate::csvreader::{CSVReader, Reduce};
+use crate::csvreader::{CSVReader, Reduce, ReduceSIMD};
 use crate::sample_synthesizer::Type::INTEGER;
 use crate::sample_synthesizer::{Columns, Synthesizer, Type};
 use csv::StringRecord;
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::Unexpected::Str;
 use std::error::Error;
 use std::io::{BufRead, Read};
-use std::ops::{Add, Div};
+use std::ops::{Add, AddAssign, Div};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs::File;
@@ -50,39 +50,49 @@ macro_rules! time_it {
 }
 #[tokio::main]
 async fn main() {
-    let start = Instant::now();
-    let mut csv = csvreader::CSVReader::from("tmp.csv".into(), b';');
-    let finished = Instant::now() - start;
-    println!("{:?} in {:?}", csv.schema, finished);
-    //
+    // let start = Instant::now();
+    // let mut csv = csvreader::CSVReader::from("tmp.csv".into(), b';');
+    // let finished = Instant::now() - start;
+    // println!("{:?} in {:?}", csv.schema, finished);
+
+
+    let mut csv = csvreader::CSVReader::new();
+    csv.read_large_file("tmp.csv", b';', 66);
     let start = Instant::now();
     let col0 = csv.map(|row|
-        { let bytes = row.field(0).unwrap();
-         //    let str_bytes = simdutf8::basic::from_utf8(bytes).unwrap();
-         // String::from(str_bytes)
-        lexical::parse::<i32,_>(bytes).unwrap()
+        {
+            let bytes = row.field(0).unwrap();
+               let str_bytes = simdutf8::basic::from_utf8(bytes).unwrap();
+         String::from(str_bytes)
+        // lexical::parse::<i32,_>(bytes).unwrap()
         });
     let finished = Instant::now() - start;
     println!("map single thread in {:?}", finished);
 
-    let col0 = time_it!("map_multithreaded", {
-        csv.map_multithreaded(|row| {
-            let bytes = row.field(0).unwrap();
-            // let str_bytes = simdutf8::basic::from_utf8(bytes).unwrap();
-            // String::from(str_bytes)
-            lexical::parse::<i32,_>(bytes).unwrap()
-        })
-    });
+    // let col0 = time_it!("map_multithreaded", {
+    //     csv.map_multithreaded(|row| {
+    //         let bytes = row.field(0).unwrap();
+    //         let str_bytes = simdutf8::basic::from_utf8(bytes).unwrap();
+    //         String::from(str_bytes)
+    //         // lexical::parse::<i32,_>(bytes).unwrap()
+    //     })
+    // });
+    // time_it!("reduce_simd", {
+    //     let a = col0.reduce_simd();
+    //     println!("a {}", a);
+    // });
     let start = Instant::now();
-    let accum: String = "".into();
-    let res = col0.reduce(accum, |a, t| a + ", " + &t.to_string());
+    let accum = String::new();
+    let res = col0.reduce(accum, |a, t| a.add(t.as_str()).add(", ") );
     let finished = Instant::now() - start;
-    println!("{}, {:?}", "reduce single threaded", finished);
+    // println!("reduce single threaded {}, {:?}", res, finished);
 
     let start = Instant::now();
-    CSVReader::save("./t.csv", res).unwrap();
+    CSVReader::save("./t.csv", res.to_string()).unwrap();
     let finished = Instant::now() - start;
     println!("saved {:?}", finished);
+
+
 }
 
 async fn multithreading(synthesizer: Arc<Synthesizer>) -> Duration {
